@@ -10,6 +10,8 @@ checkpoints/*
 !checkpoints/stsnet_v02_noz.pt
 !checkpoints/stsnet_v02_mas.pt
 !checkpoints/stsnet_v02_mas_kin.pt
+!checkpoints/stsnet_v02_mpp.pt
+!checkpoints/stsnet_segbert.pt
 v0.1/checkpoints/*
 !v0.1/checkpoints/stsnet_base.pt
 logs/*.log

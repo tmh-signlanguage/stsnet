@@ -132,10 +132,14 @@ def main():
         print("Loading model...", end=" ", file=sys.stderr, flush=True)
         t0 = time.time()
         from stsnet.inference import ClipClassifierInference
-        model = ClipClassifierInference(
-            ckpt_path, device=args.device,
-            no_z=True if args.no_z else None,
-        )
+        from stsnet.segbert import SegBERTInference, is_segbert_checkpoint
+        if is_segbert_checkpoint(ckpt_path):
+            model = SegBERTInference(ckpt_path, device=args.device)
+        else:
+            model = ClipClassifierInference(
+                ckpt_path, device=args.device,
+                no_z=True if args.no_z else None,
+            )
         print(f"done ({time.time() - t0:.1f}s)", file=sys.stderr)
 
         # ── Predictions ──────────────────────────────────────────────────────
