@@ -41,6 +41,7 @@ import torch
 
 from stsnet.clip_classifier import ClipClassifier
 from stsnet.data.pose_io import load_pose_streams
+from stsnet.segbert import SegBERTInference
 
 import scripts.inspector as inspector
 from scripts.inspector import (
@@ -67,7 +68,15 @@ def _invert(d: dict) -> dict:
     return {v: k for k, v in d.items()}
 
 
+def _load_segbert_entry(ckpt: Path) -> dict:
+    print(f"Loading SegBERT phonology model from {ckpt}...")
+    inf = SegBERTInference(ckpt, device=str(DEVICE))
+    return {"name": ckpt.stem, "segbert": inf, "objective": "segbert", "no_z": True, "per_frame": "sigmoid"}
+
+
 def _load_entry(ckpt: Path) -> dict:
+    if torch.load(ckpt, map_location="cpu", weights_only=False).get("format") == "segbert_phonology_v1":
+        return _load_segbert_entry(ckpt)
     print(f"Loading ClipClassifier from {ckpt}...")
     model, meta = ClipClassifier.from_checkpoint(str(ckpt), map_location=str(DEVICE))
     model.to(DEVICE)
@@ -107,6 +116,8 @@ DEFAULT_MODEL = _default_ckpt.stem
 
 def _model_choice_label(name: str) -> str:
     e = MODELS[name]
+    if "segbert" in e:
+        return f"{name}  (SegBERT encoder, experimental, 2D)"
     return f"{name}  ({e['objective']}, {'2D' if e['no_z'] else '3D'})"
 
 # ---------------------------------------------------------------------------
@@ -360,11 +371,25 @@ HEAD_EXTRA = f"""
 """
 
 
+def _render_clip_summary(clip: dict, fps: float) -> str:
+    a, b = clip["window"]
+    items = "".join(
+        f"<li><b>{html.escape(HEAD_TITLES.get(h, h))}:</b> {html.escape(lbl)} "
+        f"<span style='opacity:0.6'>({p:.2f})</span></li>"
+        for h, (lbl, p) in ((h, clip["top"][h]) for h in HEAD_ORDER if h in clip["top"])
+    )
+    return (f'<div class="stsnet-model">Clip-level prediction for the detected sign, frames {a}–{b} '
+            f'({a / fps:.2f}–{b / fps:.2f} s):<ul style="margin:4px 0 8px 18px">{items}</ul>'
+            f'The SegBERT model is trained clip-level; the heatmaps below are its prediction for a '
+            f'~2 s window centred on each frame.</div>')
+
+
 def _render_streams_html(model_out: dict, fps: float) -> str:
     present = [h for h in HEAD_ORDER if h in model_out["heads"]]
     sections = [
         f'<div class="stsnet-model">Model: <code>{html.escape(model_out["name"])}</code></div>'
-        f'<div class="stsnet-seekrow">'
+        + (_render_clip_summary(model_out["clip"], fps) if model_out.get("clip") else "")
+        + f'<div class="stsnet-seekrow">'
         f'<div class="stsnet-timecol"><span id="stsnet-time">0.00 s</span>'
         f'<span id="stsnet-frame">frame 0</span></div>'
         f'<div class="stsnet-seekwrap">'
@@ -444,6 +469,23 @@ def _run_model(model_name: str, streams3d: dict):
     return _model_activations(MODELS[model_name], streams3d)
 
 
+@spaces.GPU(duration=60)
+def _run_segbert(model_name: str, clip: dict):
+    inf = MODELS[model_name]["segbert"]
+    probs = inf.frame_probs(clip)
+    cp = inf.clip_probs(clip)
+    top = {h: (inf.labels[h].get(int(np.argmax(cp[h])), "?"), float(np.max(cp[h])))
+           for h in inf.labels}
+    return {
+        "name": model_name,
+        "per_frame": "sigmoid",
+        "heads": {h: {"probs": p.round(4).tolist(),
+                      "labels": [inf.labels[h].get(i, str(i)) for i in range(p.shape[1])]}
+                  for h, p in probs.items()},
+        "clip": {"window": cp["window"], "top": top},
+    }
+
+
 def run_demo(uploaded_path, show_overlay, left_dominant, model_name, prev_workdir,
              progress=gr.Progress()):
     if prev_workdir and os.path.isdir(prev_workdir):
@@ -480,7 +522,13 @@ def run_demo(uploaded_path, show_overlay, left_dominant, model_name, prev_workdi
     progress(0.6, desc="Running STS-Net...")
     if model_name not in MODELS:
         model_name = DEFAULT_MODEL
-    model_out = _run_model(model_name, streams3d)
+    if "segbert" in MODELS[model_name]:
+        clip = MODELS[model_name]["segbert"].load(pose_path, "left" if left_dominant else "right")
+        if clip is None:
+            raise gr.Error("Could not load landmarks from this video.")
+        model_out = _run_segbert(model_name, clip)
+    else:
+        model_out = _run_model(model_name, streams3d)
     kp = _load_raw_keypoints(pose_path, video_path)
 
     progress(0.75, desc="Rendering activation heatmaps...")

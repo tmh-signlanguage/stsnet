@@ -39,7 +39,7 @@ packages.txt         demo/packages.txt
 stsnet/              stsnet/            (model + data pipeline package)
 scripts/              scripts/           (incl. inspector.py, reused for inference helpers)
 pyproject.toml        pyproject.toml     (lets `pip install .` register the stsnet package)
-checkpoints/stsnet_v02.pt   checkpoints/stsnet_v02.pt
+checkpoints/*.pt              checkpoints/*.pt   (all are loaded; stsnet_segbert.pt = experimental SegBERT-encoder model)
 ```
 
 ## License

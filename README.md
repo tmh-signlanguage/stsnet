@@ -12,6 +12,13 @@ continuous signing (SSLC) and on handshape sequences, including brief changes
 is the smaller convolution-only alternative (no transformer); it changes handshape
 more readily from frame to frame, including more spurious changes.
 
+**Experimental:** `checkpoints/stsnet_segbert.pt` replaces the STS-Net encoder with a
+fine-tuned [SegBERT](https://github.com/tmh-signlanguage/segbert) encoder (self-supervised
+on 2,600 h of pose from 25 sign languages). It is more accurate clip-level on every
+property (mean 87.8 vs 81.1 on SSLL val), but it is clip-level only (no per-frame phase
+sequences) and much larger, so it is not the default — see
+[below](#segbert-encoder-stsnet_segbertpt-experimental).
+
 v0.1 and v0.2 are incompatible model families and live in separate trees.
 For the v0.1 per-frame BiLSTM model see [v0.1/README.md](v0.1/README.md).
 
@@ -486,6 +493,71 @@ The training code for this checkpoint (pretraining, v3/v4 labels) currently live
 in the research repository; `scripts/train_clip.py` here trains the conv-only
 variant.
 
+#### SegBERT encoder: `stsnet_segbert.pt` (experimental)
+
+Same task, labels (v4), training data (SSLL + the 17.8k mined SSLC clips), signer split
+and metric as `stsnet_v02_mpp.pt`, with a different encoder: **SegBERT**
+([github.com/tmh-signlanguage/segbert](https://github.com/tmh-signlanguage/segbert),
+currently private), a self-supervised pose model pretrained on 2,639 h of
+YouTube-SL-25 (25 sign languages, no labels). It splits each of four streams
+(dominant hand, non-dominant hand, face, upper body; the same 2D keypoints and
+normalisation as STS-Net) into variable-length segments, roughly holds and movements,
+and learns by predicting hidden segments from context. Here the pretrained encoder
+(8-layer transformer, d=512, 35 M parameters) is fine-tuned end to end (40 epochs) with
+a small head on the per-stream mean of its output tokens.
+
+SSLL val (same split as above, 4,044 clips by 2 unseen signers), clip-level
+top-1-in-set at the last epoch; SegBERT rows are mean ± std over 3 fine-tuning seeds:
+
+| Property | `stsnet_v02_mpp.pt` | `stsnet_segbert.pt` | same architecture, no pretraining |
+|---|---|---|---|
+| Handshape (dom.) | 89.6% | **91.4 ± 0.2%** | 80.8 ± 0.4% |
+| Attitude (dom.) | 81.3% | **86.0 ± 0.4%** | 76.7 ± 0.5% |
+| Handshape (nondom.) | 88.7% | **90.7 ± 0.1%** | 79.2 ± 0.3% |
+| Attitude (nondom.) | 81.2% | **85.5 ± 0.8%** | 77.1 ± 1.5% |
+| Contact location | 82.4% | **88.9 ± 0.2%** | 78.3 ± 0.7% |
+| Manner (9 classes) | 75.2% | **87.1 ± 0.3%** | 70.8 ± 1.0% |
+| Motion direction | 69.6% | **84.7 ± 0.2%** | 64.7 ± 1.0% |
+| Hand type | 96.9% | **99.0 ± 0.1%** | 96.8 ± 0.2% |
+| Mean (7 multi-hot heads) | 81.1% | **87.8 ± 0.1%** | 75.4 ± 0.6% |
+
+(`stsnet_v02_mpp.pt` column: the pooled `mpp2_ytsl_lblv4` research run behind it,
+evaluated the same way; it differs from the table above by ≤ 0.9 pts.) The released
+checkpoint is the seed-0 model (mean 87.7; 87.7 when evaluated through
+`SegBERTInference` below). Without pretraining the same network is worse than STS-Net,
+so the gain comes from SegBERT's pretraining; it is largest on motion (+15), manner
+(+12) and contact location (+6.5).
+
+Differences from the STS-Net checkpoints:
+
+- **Clip-level only.** It was trained on clips cut to the sign window ± 4 frames (25 fps;
+  other frame rates are resampled). `predict_phonology` crops the same way, using
+  `sign_start`/`sign_end` if given and otherwise the frames where a hand is raised above
+  rest (same accuracy on SSLL val: 87.7). There are no per-frame phase heads:
+  `predict_frames` returns the clip prediction for a ~2 s window centred on each frame
+  (86.8 mean top-1-in-set over the frames of the sign), so it shows *which* properties are
+  present around a frame, not an ordered phase sequence. Use `stsnet_v02_mpp.pt` for
+  phase sequences, brief shape changes and continuous signing.
+- **Size.** 109 MB (encoder weights stored in fp16), 35 M parameters vs 6.7 M.
+- **Not evaluated on SSLC** continuous signing.
+
+```python
+from stsnet import SegBERTInference
+
+model = SegBERTInference("checkpoints/stsnet_segbert.pt", device="cuda")
+model.predict_phonology("clip.pose", sign_start=12, sign_end=58)   # same keys as above
+model.predict_frames("clip.pose")          # per-frame labels (sliding clip window)
+model.embed_clip("clip.pose")              # 2048-d clip embedding
+model.frame_features("clip.pose")          # (T, 2048) per-frame encoder features
+```
+
+`scripts/predict.py --ckpt checkpoints/stsnet_segbert.pt` and the
+[hosted demo](https://huggingface.co/spaces/jbeskow/stsnet-demo) (Advanced → Checkpoint)
+also accept it. `handedness="auto"` estimates the dominant hand from wrist motion.
+`stsnet/segbert/` holds an inference-only copy of the SegBERT encoder; it reproduces the
+SegBERT repository's inputs and outputs to float precision. Training code
+(`scripts/phonology_ssll.py`) and the full experiment log are in the SegBERT repository.
+
 ---
 
 ## Repository layout
@@ -500,6 +572,7 @@ stsnet/                      v0.2 package
   clip_classifier.py         ClipClassifier + AttentionPool + TemporalTransformer  ← default model
   encoder.py                 FrameEncoder, DinoEncoder, TemporalConvBlock
   inference.py               ClipClassifierInference
+  segbert/                   SegBERT-encoder phonology model (experimental): encoder copy, pose input, SegBERTInference
   data/
     pose_io.py               MediaPipe loading, load_wilor_streams, normalize_hand_moryossef
     ssll_clip.py              SSLLClipDataset, collate_clip, load_sapiens_streams
@@ -516,6 +589,7 @@ checkpoints/
   stsnet_v02_noz.pt           pretrained v0.2 checkpoint — 2D (xy only) input (Git LFS)
   stsnet_v02_mas.pt           v0.2, 2D, monotonic-alignment trained: ordered per-frame phases — conv-only (Git LFS)
   stsnet_v02_mpp.pt           v0.2, 2D, + transformer, masked-prediction pretraining, manner labels, continuous context, phase-balanced — recommended (Git LFS)
+  stsnet_segbert.pt           fine-tuned SegBERT encoder, clip-level, experimental (Git LFS)
 data/
   sts_handformer.txt         handshape vocabulary (42 classes)
 v0.1/                        standalone v0.1 tree — own package, scripts, checkpoint, data
